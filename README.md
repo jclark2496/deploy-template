@@ -58,4 +58,4 @@ This template does not prescribe an app framework. Add your own `package.json` s
 
 ## License
 
-Use freely for Jason Clark’s projects. No warranty.
+Released under the MIT License. See LICENSE.

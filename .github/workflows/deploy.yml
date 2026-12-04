@@ -1,6 +1,7 @@
 # Deploy — runs only on push to main (after merge).
 # Requires repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH.
 # Optional: DEPLOY_PORT (defaults to 22).
+# Skips cleanly when package.json or any required secret is absent.
 name: Deploy
 
 on:
@@ -21,7 +22,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check deploy prerequisites
+        id: gate
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          if [ ! -f package.json ]; then
+            echo "No package.json — skipping deploy."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_PATH; do
+            if [ -z "${!var:-}" ]; then
+              echo "Required secret ${var} is unset — skipping deploy."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
       - name: Install SSH key
+        if: steps.gate.outputs.run == 'true'
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -41,6 +66,7 @@ jobs:
           chmod 644 ~/.ssh/known_hosts
 
       - name: Deploy via SSH
+        if: steps.gate.outputs.run == 'true'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}

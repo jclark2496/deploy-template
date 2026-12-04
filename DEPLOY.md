@@ -61,11 +61,11 @@ Optional: also bind them to a GitHub Environment named `production` (the deploy 
 ## Agent rules
 
 1. **No inventing secrets.** Use only `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`, and optional `DEPLOY_PORT`. Never paste private keys into issues, PRs, or chat.
-2. **No Mini / hand-deploy when Actions exists.** If `.github/workflows/deploy.yml` is present and secrets are configured, production goes through Actions after merge to `main`. Do not SSH in to “just ship it” unless the human explicitly asks for an emergency override — and then record it in the PR/issue.
+2. **No manual deploys from a personal machine when Actions exists.** If `.github/workflows/deploy.yml` is present and secrets are configured, production goes through Actions after merge to `main`. Do not SSH in to “just ship it” unless the human explicitly asks for an emergency override — and then record it in the PR/issue.
 3. **State in GitHub, not chat.** Progress = commits, PR description, Actions run links, check conclusions. Next agent reads the open PR + this file.
 4. **Do not restart unrelated services.** `prod.sh` may only restart the unit it owns. No blanket `docker compose down`, no rebooting the VPS, no touching other apps’ units.
 5. **Do not change VPS firewall / users / unrelated configs** unless the human’s task explicitly says so. This template assumes host prep is already done or done by a human checklist step.
-6. **Framework-agnostic.** Do not bake in app-specific product names, OF/First100 paths, or one-off ports into the shared template. Customize in each app’s `deploy/prod.sh`.
+6. **Framework-agnostic.** Do not bake in app-specific product names, project-specific paths, or one-off ports into the shared template. Customize in each app’s `deploy/prod.sh`.
 7. **Idempotent deploys.** Re-running `prod.sh` must be safe (git reset to `origin/main`, rebuild, restart self, healthcheck).
 
 ## Handoff protocol
