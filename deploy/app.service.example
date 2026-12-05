@@ -1,0 +1,28 @@
+# Copy to deploy/app.service and edit the names, port and start command.
+# server-setup.sh installs it once. After that, Actions only restarts it.
+[Unit]
+Description=my-app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The app runs as its own user, not the deploy user, so it can't rewrite its own code.
+User=my-app
+# Must be APP_ROOT/current: each deploy points current at a new release.
+WorkingDirectory=/srv/my-app/current
+# Secrets live here on the server (root-owned, chmod 600), never in the repo.
+EnvironmentFile=/etc/my-app.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

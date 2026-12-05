@@ -42,9 +42,9 @@ Thumbs.db
 *.swo
 *~
 
-# Deploy local copy (keep the example; ignore the live script if it gains secrets)
-# Uncomment if your prod.sh must stay host-only:
-# deploy/prod.sh
+# Deploy keys made for this app stay on your machine
+*-deploy
+*-deploy.pub
 
 # Misc
 .cache/

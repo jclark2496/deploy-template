@@ -1,79 +1,82 @@
-# Deploy contract (agent-facing)
+# Deploy contract (for agents and people)
 
-This file is the **source of truth** for how apps that adopt this template go from PR to production. Any agent (or human) should pick up mid-flight via an **open PR + this file** — not via chat lore.
+This file is the source of truth for how an app made from this template goes from pull request to production. Any agent, or person, picks up mid-flight from **the open PR plus this file**, never from chat history.
 
 ## Lifecycle
 
 ```
-feature branch → open PR against main
-       ↓
-  GitHub Actions CI (.github/workflows/ci.yml)
-  checkout → Node setup → npm ci (if lockfile) → lint/test/build --if-present
-       ↓
-  review + merge to main
-       ↓
-  GitHub Actions Deploy (.github/workflows/deploy.yml)  [push to main only]
-  install SSH key → ssh user@host → cd $DEPLOY_PATH && bash deploy/prod.sh
-       ↓
-  prod.sh: fetch/reset (or artifact) → build → restart THIS unit → healthcheck
+feature branch → pull request against main
+      ↓
+  verify job (.github/workflows/deploy.yml)
+  Node 22 → npm ci → lint / test / build (each only if the script exists) → deploy/check.sh
+      ↓
+  a person approves → merge to main
+      ↓
+  verify job again, then the deploy job (it needs verify, so nothing untested ships)
+  build → pack only the SHIP paths → rsync to APP_ROOT/incoming/<commit> over pinned SSH
+      ↓
+  deploy/remote-deploy.sh on the server, as the deploy user
+  install production dependencies → point APP_ROOT/current at the new release
+  → restart this one unit → health check → on failure, put the previous release back
 ```
 
-- **CI** gates merges. Empty / young projects do not fail for missing scripts (`npm run X --if-present`).
-- **Deploy** runs only on `main` after merge. Do not trigger production deploys from PRs.
-- State lives in **GitHub** (PRs, Actions runs, commit history) — not in chat.
+- **Pull requests never deploy.** Only `main` does, and only after verify passes on that commit.
+- **A green deploy job means it deployed.** The one exception is a repo with no `deploy/deploy.conf` yet: the job says "Not deployed" in its summary. Once the file exists, a missing secret fails the run.
+- **Releases are folders.** `APP_ROOT/releases/<commit>`, with `APP_ROOT/current` pointing at the live one. Re-running the same commit reuses its folder.
+- **State lives in GitHub:** pull requests, Actions runs and commit history, not chat.
 
-## Exact secret names
+## Settings and secrets
 
-Set these as **repository secrets** (Settings → Secrets and variables → Actions).  
-Optional: also bind them to a GitHub Environment named `production` (the deploy workflow references `environment: production`).
+`deploy/deploy.conf` (committed, no secrets) holds `APP_NAME`, `SERVICE`, `APP_ROOT`, `HEALTH_URL`, optional `PUBLIC_URL`, `SHIP` and `KEEP_RELEASES`. It's plain `KEY=value`; nothing in it is run as code.
+
+GitHub Actions secrets, under Settings → Secrets and variables → Actions:
 
 | Secret | Required | Meaning |
 |--------|----------|---------|
-| `DEPLOY_HOST` | yes | Hostname or IP of the VPS |
-| `DEPLOY_USER` | yes | SSH user Actions logs in as |
-| `DEPLOY_SSH_KEY` | yes | Private key (PEM / OpenSSH) whose public half is in that user's `authorized_keys` |
-| `DEPLOY_PATH` | yes | Absolute path on the host to the app checkout (where `deploy/prod.sh` lives) |
-| `DEPLOY_PORT` | no | SSH port; workflow defaults to `22` if unset |
+| `VPS_HOST` | yes | The server's hostname or IP |
+| `VPS_USER` | yes | The deploy user, `APP_NAME-deploy`. Never root |
+| `VPS_SSH_KEY` | yes | Private half of a key made only for this app's deploys |
+| `VPS_SSH_KNOWN_HOSTS` | yes | The server's host keys in known_hosts format, from `server-setup.sh` |
+| `VPS_PORT` | no | SSH port, 22 if unset |
 
-**Agents must not invent, rename, or hard-code secrets.** If a secret is missing, stop and tell the human to add it under the exact name above.
+The app's own secrets live on the server in `/etc/APP_NAME.env` (root-owned, chmod 600), read by systemd. They never go in the repo or in GitHub.
 
-## New project checklist
+**Agents must not invent, rename or hard-code secrets.** If one is missing, stop and ask a person to add it under the exact name above.
 
-1. **Create the GitHub repo** from this template (or copy the files into an existing repo).
-2. **Default branch = `main`.**
-3. **Copy** `deploy/prod.sh.example` → `deploy/prod.sh` and customize:
-   - `APP_NAME`, `SERVICE_UNIT`, `HEALTHCHECK_URL`
-   - build steps for this stack
-   - keep restarts scoped to **this** unit only
-4. **Commit `deploy/prod.sh`** (no secrets inside). Ensure it is executable (`chmod +x`).
-5. **On the VPS (human / one-time):**
-   - Create app directory = `DEPLOY_PATH`
-   - `git clone` this repo there (or init + remote), deploy user can `git fetch`
-   - Install runtime deps the app needs (Node, etc.) — outside this template’s scope
-   - Create the systemd (or user) unit named in `SERVICE_UNIT`
-   - Append the **public** half of the deploy key to `~/.ssh/authorized_keys` for `DEPLOY_USER`
-   - Ensure `deploy/prod.sh` is present after first clone (or copy it once)
-6. **In GitHub:** add the five secrets (four required + optional port) listed above.
-7. **Optional:** create Environment `production` and restrict who can approve / which branches deploy.
-8. **Smoke test:** open a tiny PR → confirm CI green → merge → confirm Deploy workflow green → hit healthcheck URL.
-9. **Document app-specific notes** in the app’s own README (port, unit name, env files on disk) — keep this `DEPLOY.md` generic.
+## New app checklist
+
+1. Create the repo from this template, default branch `main`, or copy `.github/workflows/deploy.yml` and `deploy/` into an existing repo.
+2. Copy `deploy/deploy.conf.example` to `deploy/deploy.conf` and `deploy/app.service.example` to `deploy/app.service`. Fill in the names, port, start command and `SHIP`.
+3. Open a PR. The verify job checks the settings.
+4. **A person, once, on the server:** install the runtime, make a deploy key pair locally, copy `deploy/` and the key's **public** half to the server, run `sudo bash deploy/server-setup.sh ./deploy-key.pub`, and put the app's secrets in `/etc/APP_NAME.env`.
+5. **A person, in GitHub:** add the secrets above, using the values `server-setup.sh` printed.
+6. Point the reverse proxy at the app's port. Then set `PUBLIC_URL` if you want it checked too.
+7. Merge the PR. Confirm the deploy job is green and its summary says "Deployed".
+8. Put app-specific notes (port, env variables, proxy) in the app's README. Keep this file generic.
 
 ## Agent rules
 
-1. **No inventing secrets.** Use only `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`, and optional `DEPLOY_PORT`. Never paste private keys into issues, PRs, or chat.
-2. **No manual deploys from a personal machine when Actions exists.** If `.github/workflows/deploy.yml` is present and secrets are configured, production goes through Actions after merge to `main`. Do not SSH in to “just ship it” unless the human explicitly asks for an emergency override — and then record it in the PR/issue.
-3. **State in GitHub, not chat.** Progress = commits, PR description, Actions run links, check conclusions. Next agent reads the open PR + this file.
-4. **Do not restart unrelated services.** `prod.sh` may only restart the unit it owns. No blanket `docker compose down`, no rebooting the VPS, no touching other apps’ units.
-5. **Do not change VPS firewall / users / unrelated configs** unless the human’s task explicitly says so. This template assumes host prep is already done or done by a human checklist step.
-6. **Framework-agnostic.** Do not bake in app-specific product names, project-specific paths, or one-off ports into the shared template. Customize in each app’s `deploy/prod.sh`.
-7. **Idempotent deploys.** Re-running `prod.sh` must be safe (git reset to `origin/main`, rebuild, restart self, healthcheck).
+1. **No inventing secrets.** Use only the names above. Never paste a private key into an issue, PR or chat.
+2. **No hand-deploys.** Production changes only through the deploy job after a merge to `main`. SSH-ing in to "just ship it" is for an emergency a person explicitly asked for, and gets written up in the PR or an issue.
+3. **State in GitHub, not chat.** Progress is commits, the PR description, Actions run links and check results.
+4. **Restart only this app's unit.** No reboots, no `docker compose down`, no other apps' services. The deploy user's sudo rule allows exactly one command for this reason.
+5. **Don't touch the server's firewall, users, proxy or other config** unless the task says to. `server-setup.sh` is run by a person, once.
+6. **Keep the template generic.** App names, paths and ports go in `deploy/deploy.conf`, `deploy/app.service` and the app's README.
+7. **Deploys must be safe to re-run.** Re-running the deploy job for the same commit gives the same result.
+8. **Merge only on green, and only when a person says so.** Check that verify passed on the PR's latest commit.
 
 ## Handoff protocol
 
-When stopping work or handing off:
+When stopping or handing off:
 
-1. Leave an **open PR** (or a clear issue) with: what changed, what is blocked, link to latest Actions run.
-2. Point at **`DEPLOY.md`** (this file) for lifecycle + secrets + rules.
-3. Do not rely on chat memory for deploy steps, secret names, or “we usually SSH in as …”.
+1. Leave an open PR (or a clear issue) with what changed, what is blocked, and a link to the latest Actions run.
+2. Point at this file for the lifecycle, secrets and rules.
+3. Don't rely on chat memory for deploy steps, secret names, or "we usually SSH in as…".
 
-Any agent can resume with: **clone → read DEPLOY.md → read open PR → continue.**
+Any agent resumes with: **clone → read DEPLOY.md → read the open PR → continue.**
+
+## Recovery
+
+- **A release failed its health check:** the job is red and the previous release is already running again. Fix forward in a new PR.
+- **Roll back on purpose:** revert the commit in a PR and merge it. That ships a new, tested release the normal way.
+- **The deploy key leaked:** make a new pair, replace `VPS_SSH_KEY`, put the new public half in `/home/APP_NAME-deploy/.ssh/authorized_keys` (starting with `restrict `), and delete the old line.

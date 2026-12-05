@@ -1,61 +1,67 @@
 # Deploy template
 
-Reusable GitHub CI/CD lifecycle for Node (and similar) apps:
+A GitHub template that takes a small web app from pull request to production on a Linux server: tests on every pull request, then a release over SSH on every merge to `main`, with a health check and automatic rollback.
 
-**PR → CI → merge `main` → Actions SSH-deploys via `deploy/prod.sh`**
+The deploy rules live in [DEPLOY.md](DEPLOY.md), written for AI agents as much as for people, so every agent that touches your apps ships them the same way.
 
-Framework-agnostic. No app-specific product wiring. No secrets in the repo.
+## How it ships
 
-## What’s included
+1. A pull request runs **verify**: Node 22, install, then `lint`, `test` and `build` if those scripts exist, and a check of the deploy settings.
+2. A merge to `main` runs verify again, then **deploy**, which needs verify to pass.
+3. Deploy builds, packs only the paths listed in `SHIP`, and copies them over SSH to a new folder on the server. The server's host key is pinned in a secret, not learned on the fly.
+4. On the server, the deploy user installs production dependencies, points `current` at the new release, restarts the app's one systemd unit, and checks its health URL.
+5. If the check fails, the previous release goes back in and the run fails. If it passes, older releases beyond `KEEP_RELEASES` are removed.
+
+The server never needs access to GitHub.
+
+## What's included
 
 | Path | Purpose |
 |------|---------|
-| `.github/workflows/ci.yml` | On `pull_request` → `main`: checkout, Node 22, `npm ci` if lockfile, `lint` / `test` / `build` with `--if-present` |
-| `.github/workflows/deploy.yml` | On `push` → `main`: SSH with secrets, run `bash deploy/prod.sh` on the host |
-| `deploy/prod.sh.example` | Idempotent deploy stub — copy to `deploy/prod.sh` and customize |
-| `DEPLOY.md` | **Agent-facing contract**: lifecycle, exact secret names, checklist, rules, handoff |
-| `.gitignore` | Sensible defaults (node_modules, .env, keys, build dirs) |
+| `.github/workflows/deploy.yml` | The verify and deploy jobs |
+| `deploy/deploy.conf.example` | App settings: name, unit, folder, health URL, what to ship. Copy to `deploy.conf` |
+| `deploy/app.service.example` | A hardened systemd unit. Copy to `app.service` |
+| `deploy/server-setup.sh` | One-time server setup, run by a person as root |
+| `deploy/ci-deploy.sh` | Runs in Actions: packs and sends the release |
+| `deploy/remote-deploy.sh` | Runs on the server: install, switch, restart, check, roll back |
+| `deploy/conf.sh`, `deploy/check.sh` | Reads and checks `deploy.conf` |
+| `DEPLOY.md` | The contract for agents: lifecycle, secret names, rules, handoff |
 
-Read **[DEPLOY.md](./DEPLOY.md)** before changing deploy behavior.
+## Use it
 
-## Use this template
-
-### Option A — GitHub “Use this template”
-
-1. On GitHub, open this repository → **Use this template** → create a new repo (default branch `main`).
-2. Clone the new repo locally.
-
-### Option B — Copy into an existing repo
-
-Copy the paths above into your project root (keep structure). Commit on a branch and open a PR to verify CI.
-
-### Then, for every app
-
-1. **Copy the deploy script**
+1. **Use this template** on GitHub, with `main` as the default branch. For an existing app, copy `.github/workflows/deploy.yml` and `deploy/` in.
+2. Copy and fill in the two examples:
    ```bash
-   cp deploy/prod.sh.example deploy/prod.sh
-   chmod +x deploy/prod.sh
+   cp deploy/deploy.conf.example deploy/deploy.conf
+   cp deploy/app.service.example deploy/app.service
    ```
-2. **Edit `deploy/prod.sh`**: set `APP_NAME`, `SERVICE_UNIT`, `HEALTHCHECK_URL`, and your build steps. Restart **only** that unit.
-3. **Set GitHub Actions secrets** (Settings → Secrets and variables → Actions):
-   - `DEPLOY_HOST`
-   - `DEPLOY_USER`
-   - `DEPLOY_SSH_KEY`
-   - `DEPLOY_PATH`
-   - `DEPLOY_PORT` (optional; default 22)
-4. **On the VPS (one-time)**: clone the repo at `DEPLOY_PATH`, install runtime, create the systemd/user unit, put the deploy **public** key in `authorized_keys` for `DEPLOY_USER`. Details in [DEPLOY.md](./DEPLOY.md).
-5. **Open a PR** to confirm CI; merge to `main` to trigger deploy.
+3. Make a deploy key on your own machine:
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "deploy my-app" -f ./my-app-deploy
+   ```
+4. On the server, with Node installed, copy the `deploy/` folder and `my-app-deploy.pub` there and run:
+   ```bash
+   sudo bash deploy/server-setup.sh ./my-app-deploy.pub
+   ```
+   It creates a user to run the app and a separate deploy user that can only restart this app's unit. It also prints the values for the secrets.
+5. Add the secrets in Settings → Secrets and variables → Actions: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (the private half of `my-app-deploy`), `VPS_SSH_KNOWN_HOSTS`, and optionally `VPS_PORT`. Then delete the local private key.
+6. Open a PR, check verify is green, and merge. The deploy job's summary says what it deployed.
 
-## Local development
+The full walkthrough is at [forkthis.ai/docs/agent-deploy-template/](https://forkthis.ai/docs/agent-deploy-template/).
 
-This template does not prescribe an app framework. Add your own `package.json` scripts (`lint`, `test`, `build`). CI will run whichever exist.
+## Requirements
 
-## Security
+- A Linux server with systemd, `sudo`, `rsync`, `curl` and `flock` (Ubuntu and Debian have them), plus your app's runtime.
+- An app that runs as one systemd service and answers a health URL on `127.0.0.1`.
+- Node is the default; for another stack, change the verify and build steps and drop `package.json` from `SHIP`.
 
-- Never commit `.env`, private keys, or real host credentials.
-- Rotate `DEPLOY_SSH_KEY` if it leaks; update the matching public key on the server.
-- Prefer a dedicated deploy user with the minimum permissions needed for this app path + unit.
+## Security notes
+
+- The deploy key is added with `restrict` (no terminal, no port or agent forwarding), and the deploy user's only sudo right is `systemctl restart` for this app's unit.
+- The app runs as its own user, which can read its code but not change it.
+- `.git`, `node_modules`, `.env` files and key files are never shipped.
+- Never commit `.env` files, private keys or real host details.
 
 ## License
 
-Released under the MIT License. See LICENSE.
+Released under the MIT License. See [LICENSE](LICENSE).
