@@ -1,0 +1,24 @@
+# Deploy settings for this app. No secrets go here; they live in GitHub and on the server.
+# Copy this file to deploy/deploy.conf to turn deploys on. Plain KEY=value lines.
+
+# Lowercase name. The server gets a user called my-app (runs the app) and my-app-deploy (ships it).
+APP_NAME=my-app
+
+# The systemd unit that runs the app. Actions may restart this one unit and nothing else.
+SERVICE=my-app.service
+
+# Where releases live on the server. The app runs from APP_ROOT/current.
+APP_ROOT=/srv/my-app
+
+# Checked on the server after every restart. It must answer on 127.0.0.1.
+HEALTH_URL=http://127.0.0.1:3000/healthz
+
+# Optional: also checked through your domain, once the reverse proxy points at the app.
+PUBLIC_URL=
+
+# What to ship, after the build ran in Actions. Space-separated files and folders.
+# node_modules is never shipped: the server installs production dependencies itself.
+SHIP=package.json package-lock.json server.js
+
+# Releases kept on the server for rollback (2 or more).
+KEEP_RELEASES=5

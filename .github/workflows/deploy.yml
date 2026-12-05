@@ -1,89 +1,83 @@
-# Deploy — runs only on push to main (after merge).
-# Requires repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH.
-# Optional: DEPLOY_PORT (defaults to 22).
-# Skips cleanly when package.json or any required secret is absent.
-name: Deploy
+# Verify every pull request. On main, verify again, then release to the server.
+# Deploy needs verify, so nothing untested ships, even without branch protection.
+name: CI and deploy
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  deploy:
-    name: SSH deploy to production
+  verify:
     runs-on: ubuntu-latest
-    environment: production
-
+    timeout-minutes: 15
+    concurrency:
+      group: verify-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Check deploy prerequisites
-        id: gate
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: Install
+        if: hashFiles('package.json') != ''
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - name: Lint, test and build (each only if the script exists)
+        if: hashFiles('package.json') != ''
         run: |
-          set -euo pipefail
-          if [ ! -f package.json ]; then
-            echo "No package.json — skipping deploy."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          npm run lint --if-present
+          npm run test --if-present
+          npm run build --if-present
+      - name: Check deploy settings
+        run: bash deploy/check.sh
+
+  deploy:
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: deploy-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is deploying turned on?
+        id: conf
+        run: |
+          if [ -f deploy/deploy.conf ]; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not deployed: this repo has no deploy/deploy.conf yet."
+            echo "### Not deployed: no deploy/deploy.conf yet" >> "$GITHUB_STEP_SUMMARY"
           fi
-          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_PATH; do
-            if [ -z "${!var:-}" ]; then
-              echo "Required secret ${var} is unset — skipping deploy."
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "run=true" >> "$GITHUB_OUTPUT"
-
-      - name: Install SSH key
-        if: steps.gate.outputs.run == 'true'
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      - name: Set up Node
+        if: steps.conf.outputs.on == 'true' && hashFiles('package.json') != ''
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: Build
+        if: steps.conf.outputs.on == 'true' && hashFiles('package.json') != ''
         run: |
-          set -euo pipefail
-          if [ -z "${DEPLOY_SSH_KEY:-}" ] || [ -z "${DEPLOY_HOST:-}" ]; then
-            echo "::error::Missing required secrets DEPLOY_SSH_KEY and/or DEPLOY_HOST"
-            exit 1
-          fi
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          PORT="${DEPLOY_PORT:-22}"
-          ssh-keyscan -p "$PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-          chmod 644 ~/.ssh/known_hosts
-
-      - name: Deploy via SSH
-        if: steps.gate.outputs.run == 'true'
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm run build --if-present
+      - name: Release
+        if: steps.conf.outputs.on == 'true'
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-        run: |
-          set -euo pipefail
-          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH; do
-            if [ -z "${!var:-}" ]; then
-              echo "::error::Missing required secret: $var"
-              exit 1
-            fi
-          done
-          PORT="${DEPLOY_PORT:-22}"
-          ssh -i ~/.ssh/deploy_key \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            -p "$PORT" \
-            "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && bash deploy/prod.sh"
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: bash deploy/ci-deploy.sh
